@@ -131,37 +131,22 @@ USE_TZ = True
 STATIC_URL = 'static/'
 MEDIA_URL = '/food_tracker/bills/'
 
-def _resolve_media_root():
-    configured_root = os.environ.get('MEDIA_ROOT')
-    if configured_root:
-        try:
-            os.makedirs(configured_root, exist_ok=True)
-            test_file = os.path.join(configured_root, '.write_test')
-            with open(test_file, 'w') as f:
-                f.write('ok')
-            os.remove(test_file)
-            return configured_root
-        except Exception:
-            pass
+# All media uploads (receipts, OPEX bills, vendor documents) are stored directly in the backend/media folder
+media_env = os.environ.get('MEDIA_ROOT')
+if media_env and media_env.strip() and not media_env.strip().startswith('/app'):
+    if os.path.isabs(media_env.strip()):
+        MEDIA_ROOT = media_env.strip()
+    else:
+        MEDIA_ROOT = os.path.join(BASE_DIR, media_env.strip())
+else:
+    MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
-    if os.path.exists('/app/bills'):
-        try:
-            test_file = '/app/bills/.write_test'
-            with open(test_file, 'w') as f:
-                f.write('ok')
-            os.remove(test_file)
-            return '/app/bills'
-        except Exception:
-            pass
-
-    local_root = os.path.join(BASE_DIR, 'media')
-    try:
-        os.makedirs(local_root, exist_ok=True)
-    except Exception:
-        pass
-    return local_root
-
-MEDIA_ROOT = _resolve_media_root()
+try:
+    os.makedirs(MEDIA_ROOT, exist_ok=True)
+    for _sub in ['pr_receipts', 'opex_bills', 'vendor_documents', 'branding_and_assets']:
+        os.makedirs(os.path.join(MEDIA_ROOT, _sub), exist_ok=True)
+except Exception:
+    pass
 
 CORS_ALLOW_ALL_ORIGINS = os.environ.get('CORS_ALLOW_ALL', 'True').lower() in ('true', '1', 'yes')
 
