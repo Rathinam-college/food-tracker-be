@@ -2,6 +2,8 @@ from django.db import models
 from decimal import Decimal
 from django.utils import timezone
 import os
+import re
+import uuid
 from django.db.models.signals import post_delete, pre_save, post_save
 from django.dispatch import receiver
 from django.core.files.base import ContentFile
@@ -197,13 +199,37 @@ class ShippingLocation(models.Model):
 
 def purchase_request_bill_path(instance, filename):
     # Format: YYYYMMDD_PR-REF/filename
-    date_str = instance.order_date.strftime('%Y%m%d')
-    return f"{date_str}_{instance.pr_reference}/{filename}"
+    clean_filename = os.path.basename(filename)
+    clean_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', clean_filename)
+    date_str = timezone.now().strftime('%Y%m%d')
+    if instance and getattr(instance, 'order_date', None):
+        try:
+            date_str = instance.order_date.strftime('%Y%m%d')
+        except Exception:
+            date_str = str(instance.order_date).replace('-', '')
+    pr_ref = "PR"
+    if instance and getattr(instance, 'pr_reference', None):
+        pr_ref = re.sub(r'[^a-zA-Z0-9_-]', '_', str(instance.pr_reference))
+    elif instance and getattr(instance, 'id', None):
+        pr_ref = f"PR_{instance.id}"
+    return f"{date_str}_{pr_ref}/{clean_filename}"
 
 def opex_bill_path(instance, filename):
     # Format: opex_bills/YYYYMMDD_OPEX-NO/filename
-    date_str = instance.opex_date.strftime('%Y%m%d')
-    return f"opex_bills/{date_str}_{instance.opex_no}/{filename}"
+    clean_filename = os.path.basename(filename)
+    clean_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', clean_filename)
+    date_str = timezone.now().strftime('%Y%m%d')
+    if instance and getattr(instance, 'opex_date', None):
+        try:
+            date_str = instance.opex_date.strftime('%Y%m%d')
+        except Exception:
+            date_str = str(instance.opex_date).replace('-', '')
+    opex_no = "OPEX"
+    if instance and getattr(instance, 'opex_no', None):
+        opex_no = re.sub(r'[^a-zA-Z0-9_-]', '_', str(instance.opex_no))
+    elif instance and getattr(instance, 'id', None):
+        opex_no = f"OPEX_{instance.id}"
+    return f"opex_bills/{date_str}_{opex_no}/{clean_filename}"
 
 
 class PurchaseRequest(models.Model):
@@ -250,9 +276,13 @@ class PurchaseRequest(models.Model):
 
     def save(self, *args, **kwargs):
         if self.bill_image:
-            filename = self.bill_image.name.lower()
-            if filename.endswith(('.jpg', '.jpeg', '.png')):
-                self.bill_image = compress_file(self.bill_image)
+            try:
+                filename = getattr(self.bill_image, 'name', '') or ''
+                if filename.lower().endswith(('.jpg', '.jpeg', '.png')):
+                    self.bill_image = compress_file(self.bill_image)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"PR bill compression skipped: {e}")
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -260,8 +290,28 @@ class PurchaseRequest(models.Model):
 
 def pr_receipt_file_path(instance, filename):
     # Format: pr_receipts/YYYYMMDD_PR-REF/filename
-    date_str = instance.receipt.purchase_date.strftime('%Y%m%d')
-    return f"pr_receipts/{date_str}_{instance.receipt.purchase_request.pr_reference}/{filename}"
+    clean_filename = os.path.basename(filename)
+    clean_filename = re.sub(r'[^a-zA-Z0-9_.-]', '_', clean_filename)
+    if not clean_filename:
+        clean_filename = f"receipt_{uuid.uuid4().hex[:8]}.jpg"
+
+    date_str = timezone.now().strftime('%Y%m%d')
+    receipt = getattr(instance, 'receipt', None)
+    if receipt and getattr(receipt, 'purchase_date', None):
+        try:
+            date_str = receipt.purchase_date.strftime('%Y%m%d')
+        except Exception:
+            date_str = str(receipt.purchase_date).replace('-', '')
+
+    ref_str = "receipt"
+    if receipt:
+        pr = getattr(receipt, 'purchase_request', None)
+        if pr and getattr(pr, 'pr_reference', None):
+            ref_str = re.sub(r'[^a-zA-Z0-9_-]', '_', str(pr.pr_reference))
+        elif getattr(receipt, 'id', None):
+            ref_str = f"receipt_{receipt.id}"
+
+    return f"pr_receipts/{date_str}_{ref_str}/{clean_filename}"
 
 class PurchaseRequestReceipt(models.Model):
     purchase_request = models.ForeignKey(PurchaseRequest, on_delete=models.CASCADE, related_name='receipts')
@@ -270,7 +320,8 @@ class PurchaseRequestReceipt(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f"Receipt for {self.purchase_request.pr_reference} on {self.purchase_date}"
+        ref = self.purchase_request.pr_reference if self.purchase_request else "N/A"
+        return f"Receipt for {ref} on {self.purchase_date}"
 
 class PurchaseRequestReceiptFile(models.Model):
     receipt = models.ForeignKey(PurchaseRequestReceipt, on_delete=models.CASCADE, related_name='files')
@@ -279,9 +330,13 @@ class PurchaseRequestReceiptFile(models.Model):
 
     def save(self, *args, **kwargs):
         if self.file: 
-            filename = self.file.name.lower()
-            if filename.endswith(('.jpg', '.jpeg', '.png')):
-                self.file = compress_file(self.file)
+            try:
+                filename = getattr(self.file, 'name', '') or ''
+                if filename.lower().endswith(('.jpg', '.jpeg', '.png')):
+                    self.file = compress_file(self.file)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).warning(f"Receipt file compression skipped: {e}")
         super().save(*args, **kwargs)
 
 class PurchaseRequestItem(models.Model):
@@ -521,8 +576,11 @@ def pr_receipt_file_auto_delete_on_delete(sender, instance, **kwargs):
     when corresponding PurchaseRequestReceiptFile object is deleted.
     """
     if instance.file:
-        if os.path.isfile(instance.file.path):
-            os.remove(instance.file.path)
+        try:
+            if instance.file.name and os.path.isfile(instance.file.path):
+                os.remove(instance.file.path)
+        except Exception:
+            pass
 
 @receiver(pre_save, sender=PurchaseRequestReceiptFile)
 def pr_receipt_file_auto_delete_on_change(sender, instance, **kwargs):
@@ -536,13 +594,16 @@ def pr_receipt_file_auto_delete_on_change(sender, instance, **kwargs):
 
     try:
         old_file = PurchaseRequestReceiptFile.objects.get(pk=instance.pk).file
-    except PurchaseRequestReceiptFile.DoesNotExist:
+    except Exception:
         return False
 
     new_file = instance.file
     if not old_file == new_file:
-        if old_file and os.path.isfile(old_file.path):
-            os.remove(old_file.path)
+        try:
+            if old_file and old_file.name and os.path.isfile(old_file.path):
+                os.remove(old_file.path)
+        except Exception:
+            pass
 
 @receiver(post_delete, sender=VendorDocument)
 def vendor_document_auto_delete_on_delete(sender, instance, **kwargs):

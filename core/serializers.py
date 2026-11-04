@@ -297,7 +297,7 @@ class PurchaseRequestReceiptSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = PurchaseRequestReceipt
-        fields = ['id', 'invoice_number', 'purchase_date', 'created_at', 'files']
+        fields = ['id', 'purchase_request', 'invoice_number', 'purchase_date', 'created_at', 'files']
 
 class PurchaseRequestSerializer(serializers.ModelSerializer):
     vendor_name = serializers.ReadOnlyField(source='vendor.name')

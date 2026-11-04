@@ -369,23 +369,67 @@ class PurchaseRequestReceiptViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], parser_classes=[MultiPartParser, FormParser])
     def upload_files(self, request, pk=None):
-        receipt = self.get_object()
+        receipt = None
+        try:
+            receipt = self.get_object()
+        except Exception:
+            # Fallback: check if pk corresponds to a PurchaseRequest ID
+            try:
+                pr = PurchaseRequest.objects.get(pk=pk)
+                receipt = pr.receipts.order_by('-id').first()
+                if not receipt:
+                    receipt = PurchaseRequestReceipt.objects.create(
+                        purchase_request=pr,
+                        purchase_date=pr.order_date or timezone.now().date()
+                    )
+            except Exception:
+                return Response(
+                    {"error": f"Receipt or Purchase Request with ID {pk} not found."},
+                    status=status.HTTP_404_NOT_FOUND
+                )
+
+        # Flexible file collection: supports 'files', 'file', 'files[]', or any uploaded file field
         files = request.FILES.getlist('files')
-        
+        if not files:
+            files = request.FILES.getlist('file')
+        if not files:
+            files = request.FILES.getlist('files[]')
+        if not files and request.FILES:
+            files = list(request.FILES.values())
+
         if not files:
             return Response({"error": "No files provided"}, status=status.HTTP_400_BAD_REQUEST)
 
+        # Ensure media storage root exists
+        try:
+            os.makedirs(settings.MEDIA_ROOT, exist_ok=True)
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Could not verify MEDIA_ROOT directory: {e}")
+
         uploaded_files = []
+        errors = []
         for f in files:
-            file_obj = PurchaseRequestReceiptFile.objects.create(
-                receipt=receipt,
-                file=f
-            )
-            uploaded_files.append(file_obj)
-            
+            try:
+                file_obj = PurchaseRequestReceiptFile.objects.create(
+                    receipt=receipt,
+                    file=f
+                )
+                uploaded_files.append(file_obj)
+            except Exception as e:
+                import logging
+                logging.getLogger(__name__).error(f"Failed to upload receipt file: {e}", exc_info=True)
+                errors.append(f"{getattr(f, 'name', 'file')}: {str(e)}")
+
+        if not uploaded_files and errors:
+            return Response({
+                "error": "Failed to upload files: " + "; ".join(errors)
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
         return Response({
             "message": f"Successfully uploaded {len(uploaded_files)} files.",
-            "files": PurchaseRequestReceiptFileSerializer(uploaded_files, many=True).data
+            "files": PurchaseRequestReceiptFileSerializer(uploaded_files, many=True, context={'request': request}).data,
+            "errors": errors if errors else None
         }, status=status.HTTP_201_CREATED)
 
 class PurchaseRequestReceiptFileViewSet(viewsets.ModelViewSet):
