@@ -400,7 +400,7 @@ class PurchaseRequestReceiptViewSet(viewsets.ModelViewSet):
         if not files:
             return Response({"error": "No files provided"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Ensure media storage root exists
+        # Ensure media storage root exists and is writable
         try:
             os.makedirs(settings.MEDIA_ROOT, exist_ok=True)
         except Exception as e:
@@ -424,7 +424,7 @@ class PurchaseRequestReceiptViewSet(viewsets.ModelViewSet):
         if not uploaded_files and errors:
             return Response({
                 "error": "Failed to upload files: " + "; ".join(errors)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         return Response({
             "message": f"Successfully uploaded {len(uploaded_files)} files.",

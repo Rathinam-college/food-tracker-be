@@ -31,6 +31,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy project
 COPY . /app/
 
+# Ensure media and bills directories exist with full write permissions
+RUN mkdir -p /app/media/pr_receipts /app/media/opex_bills /app/media/vendor_documents /app/bills \
+    && chmod -R 777 /app/media /app/bills
+
 # Expose port
 EXPOSE 8000
 
