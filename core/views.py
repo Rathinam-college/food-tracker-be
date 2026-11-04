@@ -369,68 +369,87 @@ class PurchaseRequestReceiptViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], parser_classes=[MultiPartParser, FormParser])
     def upload_files(self, request, pk=None):
-        receipt = None
         try:
-            receipt = self.get_object()
-        except Exception:
-            # Fallback: check if pk corresponds to a PurchaseRequest ID
+            receipt = None
             try:
-                pr = PurchaseRequest.objects.get(pk=pk)
-                receipt = pr.receipts.order_by('-id').first()
-                if not receipt:
-                    receipt = PurchaseRequestReceipt.objects.create(
-                        purchase_request=pr,
-                        purchase_date=pr.order_date or timezone.now().date()
-                    )
+                receipt = self.get_object()
             except Exception:
-                return Response(
-                    {"error": f"Receipt or Purchase Request with ID {pk} not found."},
-                    status=status.HTTP_404_NOT_FOUND
-                )
+                # Fallback: check if pk corresponds to a PurchaseRequest ID
+                try:
+                    pr = PurchaseRequest.objects.get(pk=pk)
+                    receipt = pr.receipts.order_by('-id').first()
+                    if not receipt:
+                        receipt = PurchaseRequestReceipt.objects.create(
+                            purchase_request=pr,
+                            purchase_date=pr.order_date or timezone.now().date()
+                        )
+                except Exception:
+                    return Response(
+                        {"error": f"Receipt or Purchase Request with ID {pk} not found."},
+                        status=status.HTTP_404_NOT_FOUND
+                    )
 
-        # Flexible file collection: supports 'files', 'file', 'files[]', or any uploaded file field
-        files = request.FILES.getlist('files')
-        if not files:
-            files = request.FILES.getlist('file')
-        if not files:
-            files = request.FILES.getlist('files[]')
-        if not files and request.FILES:
-            files = list(request.FILES.values())
+            # Flexible file collection: supports 'files', 'file', 'files[]', or any uploaded file field
+            files = request.FILES.getlist('files')
+            if not files:
+                files = request.FILES.getlist('file')
+            if not files:
+                files = request.FILES.getlist('files[]')
+            if not files and request.FILES:
+                files = list(request.FILES.values())
 
-        if not files:
-            return Response({"error": "No files provided"}, status=status.HTTP_400_BAD_REQUEST)
+            if not files:
+                return Response({"error": "No files provided"}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Ensure media storage root exists and is writable
-        try:
-            os.makedirs(settings.MEDIA_ROOT, exist_ok=True)
-        except Exception as e:
-            import logging
-            logging.getLogger(__name__).warning(f"Could not verify MEDIA_ROOT directory: {e}")
-
-        uploaded_files = []
-        errors = []
-        for f in files:
+            # Ensure media storage root exists and is writable
             try:
-                file_obj = PurchaseRequestReceiptFile.objects.create(
-                    receipt=receipt,
-                    file=f
-                )
-                uploaded_files.append(file_obj)
+                os.makedirs(settings.MEDIA_ROOT, exist_ok=True)
             except Exception as e:
                 import logging
-                logging.getLogger(__name__).error(f"Failed to upload receipt file: {e}", exc_info=True)
-                errors.append(f"{getattr(f, 'name', 'file')}: {str(e)}")
+                logging.getLogger(__name__).warning(f"Could not verify MEDIA_ROOT directory: {e}")
 
-        if not uploaded_files and errors:
+            uploaded_files = []
+            errors = []
+            for f in files:
+                try:
+                    file_obj = PurchaseRequestReceiptFile.objects.create(
+                        receipt=receipt,
+                        file=f
+                    )
+                    uploaded_files.append(file_obj)
+                except Exception as e:
+                    import logging
+                    logging.getLogger(__name__).error(f"Failed to upload receipt file: {e}", exc_info=True)
+                    errors.append(f"{getattr(f, 'name', 'file')}: {str(e)}")
+
+            if not uploaded_files and errors:
+                return Response({
+                    "error": "Failed to upload files: " + "; ".join(errors)
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+            serialized_files = []
+            try:
+                serialized_files = PurchaseRequestReceiptFileSerializer(
+                    uploaded_files, many=True, context={'request': request}
+                ).data
+            except Exception as ser_err:
+                serialized_files = [
+                    {"id": f.id, "file": f.file.name if f.file else "", "uploaded_at": str(f.uploaded_at)}
+                    for f in uploaded_files
+                ]
+
             return Response({
-                "error": "Failed to upload files: " + "; ".join(errors)
-            }, status=status.HTTP_400_BAD_REQUEST)
+                "message": f"Successfully uploaded {len(uploaded_files)} files.",
+                "files": serialized_files,
+                "errors": errors if errors else None
+            }, status=status.HTTP_201_CREATED)
 
-        return Response({
-            "message": f"Successfully uploaded {len(uploaded_files)} files.",
-            "files": PurchaseRequestReceiptFileSerializer(uploaded_files, many=True, context={'request': request}).data,
-            "errors": errors if errors else None
-        }, status=status.HTTP_201_CREATED)
+        except Exception as fatal_e:
+            import logging, traceback
+            logging.getLogger(__name__).error(f"Fatal error in upload_files: {fatal_e}\n{traceback.format_exc()}")
+            return Response({
+                "error": f"Upload failed: {str(fatal_e)}"
+            }, status=status.HTTP_400_BAD_REQUEST)
 
 class PurchaseRequestReceiptFileViewSet(viewsets.ModelViewSet):
     queryset = PurchaseRequestReceiptFile.objects.all()
@@ -808,7 +827,11 @@ class HealthCheckView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def get(self, request):
-        return Response({"status": "ok"})
+        return Response({
+            "status": "ok",
+            "version": "2026.11.04.v2",
+            "media_root": str(settings.MEDIA_ROOT)
+        })
 
 
 class LoginView(APIView):
