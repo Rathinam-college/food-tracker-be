@@ -827,10 +827,14 @@ class HealthCheckView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def get(self, request):
+        mr_status = MaterialRequest.objects.filter(
+            mr_number="MR-20261123-0007"
+        ).values_list("status", flat=True).first()
         return Response({
             "status": "ok",
-            "version": "2026.11.04.v2",
-            "media_root": str(settings.MEDIA_ROOT)
+            "version": "2026.12.05.v1",
+            "media_root": str(settings.MEDIA_ROOT),
+            "mr_20261123_0007_status": mr_status,
         })
 
 
