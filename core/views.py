@@ -5012,6 +5012,7 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
 
                     # Strict check for stock sufficiency
                     if store_inv.current_quantity < mr_item.quantity:
+                        transaction.set_rollback(True)
                         return Response(
                             {"error": f"Insufficient stock for {mr_item.item.name}. Available: {store_inv.current_quantity}, Requested: {mr_item.quantity}."},
                             status=status.HTTP_400_BAD_REQUEST
@@ -5038,12 +5039,14 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
                                     department=procurement_dept
                                 )
                             except StockBatch.DoesNotExist:
+                                transaction.set_rollback(True)
                                 return Response(
                                     {"error": f"Stock batch {batch_id} not found for {mr_item.item.name}."},
                                     status=status.HTTP_400_BAD_REQUEST
                                 )
 
                             if batch.remaining_quantity < alloc_qty:
+                                transaction.set_rollback(True)
                                 return Response(
                                     {"error": f"Batch {batch_id} has only {batch.remaining_quantity} remaining, but {alloc_qty} was requested."},
                                     status=status.HTTP_400_BAD_REQUEST
@@ -5064,6 +5067,7 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
 
                         # If we used batches, ensure they covered the whole requested amount
                         if total_allocated != mr_item.quantity:
+                            transaction.set_rollback(True)
                             return Response(
                                 {"error": f"Allocated {total_allocated} for {mr_item.item.name} but MR requires {mr_item.quantity}."},
                                 status=status.HTTP_400_BAD_REQUEST
@@ -5409,7 +5413,7 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
         
         try:
             with transaction.atomic():
-                if mr.status in ['ISSUED', 'ACCEPTED']:
+                if mr.status in ['ISSUED', 'ACCEPTED'] or mr.items.filter(quantity_issued__gt=0).exists():
                     self._revert_mr_entries(mr)
 
                 mr.status = 'REJECTED'
@@ -5430,7 +5434,7 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
             with transaction.atomic():
                 if mr.status == 'COMPLETED':
                     self._revert_completed_mr_entries(mr)
-                elif mr.status in ['ISSUED', 'ACCEPTED', 'PENDING_RECONCILE']:
+                elif mr.status in ['ISSUED', 'ACCEPTED', 'PENDING_RECONCILE'] or mr.items.filter(quantity_issued__gt=0).exists():
                     self._revert_mr_entries(mr)
 
                 if mr.mgmt_verified_at:
