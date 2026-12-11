@@ -51,6 +51,61 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from .models import Role, Profile
 
+
+def _monthly_purchase_type_breakdown(mr_item):
+    total_cost = mr_item.consumption_total_cost or Decimal('0')
+    costs = {
+        'REGULAR': Decimal('0'),
+        'SPECIAL_EVENT': Decimal('0'),
+        'UNCLASSIFIED': Decimal('0'),
+    }
+    allocated_cost = Decimal('0')
+    special_event_details = {}
+
+    for allocation in mr_item.batch_allocations.all():
+        allocation_cost = (
+            allocation.quantity_allocated * allocation.stock_batch.unit_price
+        ).quantize(Decimal('0.01'))
+        allocated_cost += allocation_cost
+
+        procurement = allocation.stock_batch.procurement
+        purchase_type = procurement.purchase_type if procurement else None
+        if purchase_type in ('REGULAR', 'SPECIAL_EVENT'):
+            costs[purchase_type] += allocation_cost
+        else:
+            costs['UNCLASSIFIED'] += allocation_cost
+
+        if purchase_type == 'SPECIAL_EVENT' and procurement:
+            purchase_request = procurement.purchase_request
+            detail = special_event_details.setdefault(procurement.id, {
+                'event_name': (
+                    procurement.event_name
+                    or (purchase_request.event_name if purchase_request else '')
+                    or 'Special Event'
+                ),
+                'vendor_name': procurement.vendor.name if procurement.vendor else '',
+                'purchase_date': procurement.purchase_date.isoformat() if procurement.purchase_date else '',
+                'purchase_reference': purchase_request.pr_reference if purchase_request else '',
+                'quantity': Decimal('0'),
+                'amount': Decimal('0'),
+            })
+            detail['quantity'] += allocation.quantity_allocated
+            detail['amount'] += allocation_cost
+
+    if allocated_cost > total_cost:
+        return (
+            {
+                'REGULAR': Decimal('0'),
+                'SPECIAL_EVENT': Decimal('0'),
+                'UNCLASSIFIED': total_cost,
+            },
+            {},
+        )
+
+    costs['UNCLASSIFIED'] += total_cost - allocated_cost
+    return costs, special_event_details
+
+
 class PRPagination(PageNumberPagination):
     page_size = 20
     page_size_query_param = 'page_size'
@@ -5706,7 +5761,11 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
                 status__in=['ACCEPTED', 'COMPLETED'],
                 target_date__gte=start_date,
                 target_date__lte=end_date
-            ).prefetch_related('items', 'items__item')
+            ).prefetch_related(
+                'items__item',
+                'items__batch_allocations__stock_batch__procurement__vendor',
+                'items__batch_allocations__stock_batch__procurement__purchase_request'
+            )
 
             monthly_stats = {}
             for mr in mrs:
@@ -5730,12 +5789,30 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
                             'name': mr_item.item.name,
                             'unit': mr_item.unit,
                             'net_consumed': Decimal('0'),
-                            'total_cost': Decimal('0')
+                            'total_cost': Decimal('0'),
+                            'purchase_type_costs': {
+                                'REGULAR': Decimal('0'),
+                                'SPECIAL_EVENT': Decimal('0'),
+                                'UNCLASSIFIED': Decimal('0'),
+                            },
+                            'special_event_details': {}
                         }
                     
                     consumed = mr_item.quantity_issued - mr_item.quantity_returned
-                    monthly_stats[m_key]['items'][item_id]['net_consumed'] += consumed
-                    monthly_stats[m_key]['items'][item_id]['total_cost'] += (mr_item.consumption_total_cost or Decimal('0'))
+                    item_data = monthly_stats[m_key]['items'][item_id]
+                    item_data['net_consumed'] += consumed
+                    item_data['total_cost'] += (mr_item.consumption_total_cost or Decimal('0'))
+                    purchase_type_costs, special_event_details = _monthly_purchase_type_breakdown(mr_item)
+                    for purchase_type, cost in purchase_type_costs.items():
+                        item_data['purchase_type_costs'][purchase_type] += cost
+                    for procurement_id, detail in special_event_details.items():
+                        item_detail = item_data['special_event_details'].setdefault(procurement_id, {
+                            **detail,
+                            'quantity': Decimal('0'),
+                            'amount': Decimal('0'),
+                        })
+                        item_detail['quantity'] += detail['quantity']
+                        item_detail['amount'] += detail['amount']
 
             results = []
             for m_key, data in monthly_stats.items():
@@ -5749,6 +5826,17 @@ class MaterialRequestViewSet(viewsets.ModelViewSet):
                         'unit': item_data['unit'],
                         'net_consumed': float(item_data['net_consumed']),
                         'total_cost': float(total_cost),
+                        'regular_purchase_cost': float(item_data['purchase_type_costs']['REGULAR']),
+                        'special_event_cost': float(item_data['purchase_type_costs']['SPECIAL_EVENT']),
+                        'unclassified_cost': float(item_data['purchase_type_costs']['UNCLASSIFIED']),
+                        'special_event_details': [
+                            {
+                                **detail,
+                                'quantity': float(detail['quantity']),
+                                'amount': float(detail['amount']),
+                            }
+                            for detail in item_data['special_event_details'].values()
+                        ],
                         'total_people': total_people,
                         'expense_per_person': float(total_cost / total_people) if total_people > 0 else 0
                     })
